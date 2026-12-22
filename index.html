@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Cyclamens - Température</title>
 
 <link rel="manifest" href="manifest.json">
@@ -24,33 +24,56 @@
   <section id="page-timer" class="page">
     <h1>Cyclamens</h1>
 
+    <div id="today-card" class="card">
+      <div class="today-row">
+        <span class="today-label">Aujourd'hui</span>
+        <span id="today-temp" class="today-temp">Pas encore de relevé</span>
+      </div>
+      <div id="cycle-info" class="today-sub"></div>
+    </div>
+
     <div id="timer-view">
-      <div id="timer-display">03:00</div>
+      <div id="timer-ring">
+        <svg viewBox="0 0 220 220" aria-hidden="true">
+          <circle class="ring-track" cx="110" cy="110" r="100"></circle>
+          <circle id="ring-progress" class="ring-progress" cx="110" cy="110" r="100"></circle>
+        </svg>
+        <div id="timer-display" role="timer">03:00</div>
+      </div>
       <div id="timer-controls">
-        <button id="btn-reset" class="btn-circle btn-circle-secondary" aria-label="Réinitialiser">♻</button>
+        <button id="btn-reset" class="btn-circle btn-circle-secondary" aria-label="Réinitialiser">
+          <svg class="icon-reset" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 12a8 8 0 1 0 2.4-5.7"></path>
+            <path d="M4 4v4.5h4.5"></path>
+          </svg>
+        </button>
         <button id="btn-toggle" class="btn-circle btn-circle-primary" aria-label="Démarrer">
           <span class="icon-play"></span>
         </button>
-        <button id="btn-period" class="btn-circle btn-circle-secondary" aria-label="Marquer un jour de règles">🩸</button>
+        <button id="btn-period" class="btn-circle btn-circle-secondary" aria-pressed="false" aria-label="Jour de règles">🩸</button>
       </div>
+      <button id="btn-direct" class="btn-link">Saisir directement</button>
     </div>
 
-    <div id="temp-view" hidden>
-      <p class="hint">Temps écoulé. Saisissez la température.</p>
+    <form id="temp-view" hidden novalidate>
+      <p id="temp-hint" class="hint">Temps écoulé. Saisissez la température.</p>
       <div class="temp-field">
-        <input type="number" id="temp-input" step="0.01" inputmode="decimal" placeholder="23.50" autocomplete="off">
+        <input type="text" id="temp-input" inputmode="decimal" placeholder="36,50" autocomplete="off" enterkeyhint="done" aria-label="Température">
         <span class="unit">°C</span>
       </div>
-      <button id="btn-save-temp" class="btn btn-primary">Enregistrer</button>
-    </div>
-
-    <div id="save-confirm" class="confirm" hidden></div>
+      <p id="temp-warning" class="warning" hidden></p>
+      <div class="form-actions">
+        <button type="button" id="btn-cancel-temp" class="btn">Annuler</button>
+        <button type="submit" class="btn btn-primary">Enregistrer</button>
+      </div>
+    </form>
   </section>
 
   <section id="page-chart" class="page" hidden>
-    <h1>Historique des températures</h1>
+    <h1>Courbe des températures</h1>
 
     <div id="range-buttons">
+      <button class="range-btn" data-range="cycle">Cycle</button>
       <button class="range-btn" data-range="7">7j</button>
       <button class="range-btn" data-range="15">15j</button>
       <button class="range-btn" data-range="30">1m</button>
@@ -59,13 +82,73 @@
       <button class="range-btn" data-range="365">1an</button>
     </div>
 
-    <div id="chart-container">
-      <svg id="chart-svg" preserveAspectRatio="none"></svg>
+    <div id="cycle-nav" hidden>
+      <button id="cycle-prev" class="cycle-nav-btn" aria-label="Cycle précédent">‹</button>
+      <span id="cycle-title"></span>
+      <button id="cycle-next" class="cycle-nav-btn" aria-label="Cycle suivant">›</button>
     </div>
-    <p id="chart-empty" class="hint" hidden>Aucune donnée pour cette période.</p>
+
+    <div id="chart-container">
+      <svg id="chart-y-axis"></svg>
+      <div id="chart-scroller">
+        <svg id="chart-svg"></svg>
+      </div>
+    </div>
+
+    <p id="chart-hint" class="hint small">Touchez un jour pour le modifier.</p>
+    <p id="ovulation-info" class="ovulation-info" hidden></p>
+
+    <ul id="chart-legend">
+      <li><span class="legend-dot"></span>Température</li>
+      <li><span class="legend-dot legend-rise"></span>Montée confirmée (3 sur 6)</li>
+      <li><span class="legend-dash"></span>Ligne de base</li>
+      <li><span class="legend-band"></span>Règles</li>
+    </ul>
+
+    <button id="btn-add-day" class="btn btn-wide">+ Ajouter un relevé</button>
+
+    <section class="data-section">
+      <h2>Sauvegarde</h2>
+      <p class="hint small">Les relevés sont stockés uniquement sur cet appareil. Pensez à les sauvegarder de temps en temps.</p>
+      <div class="data-actions">
+        <button id="btn-export-json" class="btn">Sauvegarder</button>
+        <button id="btn-import" class="btn">Restaurer</button>
+        <button id="btn-export-csv" class="btn">Exporter CSV</button>
+      </div>
+      <input type="file" id="import-file" accept="application/json,.json" hidden>
+    </section>
   </section>
 
 </main>
+
+<dialog id="day-sheet" class="sheet">
+  <form id="day-form" novalidate>
+    <h2 id="sheet-title">Relevé</h2>
+    <label class="field">
+      <span class="field-label">Date</span>
+      <input type="date" id="sheet-date" required>
+    </label>
+    <div class="temp-field">
+      <input type="text" id="sheet-temp" inputmode="decimal" placeholder="36,50" autocomplete="off" enterkeyhint="done" aria-label="Température" autofocus>
+      <span class="unit">°C</span>
+    </div>
+    <p id="sheet-warning" class="warning" hidden></p>
+    <label class="check-row">
+      <input type="checkbox" id="sheet-period">
+      <span>🩸 Jour de règles</span>
+    </label>
+    <div class="form-actions">
+      <button type="button" id="sheet-delete" class="btn btn-danger">Supprimer</button>
+      <button type="button" id="sheet-cancel" class="btn">Annuler</button>
+      <button type="submit" class="btn btn-primary">Enregistrer</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" hidden>
+  <span id="toast-text"></span>
+  <button id="toast-action" class="toast-action" hidden>Annuler</button>
+</div>
 
 <nav class="bottom-nav">
   <button class="nav-btn active" data-page="timer">
@@ -73,12 +156,14 @@
     <span>Minuteur</span>
   </button>
   <button class="nav-btn" data-page="chart">
-    <span class="nav-icon">📊</span>
-    <span>Historique</span>
+    <span class="nav-icon">📈</span>
+    <span>Courbe</span>
   </button>
 </nav>
 
+<script src="js/util.js"></script>
 <script src="js/db.js"></script>
+<script src="js/cycle.js"></script>
 <script src="js/timer.js"></script>
 <script src="js/chart.js"></script>
 <script src="js/app.js"></script>

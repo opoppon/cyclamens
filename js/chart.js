@@ -1,193 +1,180 @@
-// Histogramme (barres verticales) des températures, avec agrégation
-// selon la période choisie pour garder un nombre de barres lisible.
+// Courbe des températures jour par jour, sur un axe de dates continu :
+// les jours sans relevé restent des trous. L'axe Y est dessiné dans un SVG
+// à part pour rester visible quand la courbe défile horizontalement.
 const Chart = (() => {
   const NS = "http://www.w3.org/2000/svg";
-  const SVG_HEIGHT = 300;
-  const PADDING_TOP = 24;
-  const PADDING_BOTTOM = 36;
-  const BAR_WIDTH = 28;
-  const BAR_GAP = 10;
+  const HEIGHT = 260;
+  const PAD_TOP = 22;
+  const PAD_BOTTOM = 44;
+  const PAD_X = 12;
+  const PLOT_BOTTOM = HEIGHT - PAD_BOTTOM;
+  const PERIOD_BAND_Y = PLOT_BOTTOM + 5;
+  const LABEL_Y = PLOT_BOTTOM + 30;
+  const Y_AXIS_WIDTH = 40;
+  const MIN_SPAN = 0.6;
+  const DEFAULT_MIN = 36.2;
+  const DEFAULT_MAX = 36.8;
 
-  function dayKey(date) { return date; } // "YYYY-MM-DD"
-
-  function weekKey(date) {
-    const d = new Date(date + "T00:00:00");
-    const onejan = new Date(d.getFullYear(), 0, 1);
-    const week = Math.ceil((((d - onejan) / 86400000) + onejan.getDay() + 1) / 7);
-    return `${d.getFullYear()}-S${String(week).padStart(2, "0")}`;
-  }
-
-  function monthKey(date) { return date.slice(0, 7); } // "YYYY-MM"
-
-  function shortLabel(date) {
-    const [, m, d] = date.split("-");
-    return `${d}/${m}`;
-  }
-
-  function monthLabel(key) {
-    const [y, m] = key.split("-");
-    const names = ["Jan", "Fév", "Mar", "Avr", "Mai", "Jun", "Jul", "Aoû", "Sep", "Oct", "Nov", "Déc"];
-    return `${names[parseInt(m, 10) - 1]} ${y.slice(2)}`;
-  }
-
-  // Regroupe les relevés (potentiellement plusieurs par jour) en moyenne journalière.
-  // Un relevé à température null marque un jour de règles (pas de courbe ce jour-là).
-  function groupByDay(readings) {
-    const map = new Map();
-    for (const r of readings) {
-      const bucket = map.get(r.date) || { sum: 0, count: 0, isPeriod: false };
-      if (r.temperature === null) {
-        bucket.isPeriod = true;
-      } else {
-        bucket.sum += r.temperature;
-        bucket.count += 1;
-      }
-      map.set(r.date, bucket);
-    }
-    return [...map.entries()]
-      .map(([date, { sum, count, isPeriod }]) => ({
-        date,
-        value: count > 0 ? sum / count : null,
-        isPeriod,
-      }))
-      .sort((a, b) => a.date.localeCompare(b.date));
-  }
-
-  function filterByRange(dailyEntries, range) {
-    if (range === "all") return dailyEntries;
-    const days = parseInt(range, 10);
-    const cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() - days + 1);
-    const cutoffKey = cutoff.toISOString().slice(0, 10);
-    return dailyEntries.filter((e) => e.date >= cutoffKey);
-  }
-
-  function granularityFor(range) {
-    if (range === "7" || range === "15" || range === "30") return "day";
-    if (range === "90" || range === "180") return "week";
-    return "month"; // 365 ou all
-  }
-
-  function aggregate(dailyEntries, granularity) {
-    if (granularity === "day") {
-      return dailyEntries.map((e) => ({
-        label: shortLabel(e.date), value: e.value, date: e.date, isPeriod: e.isPeriod,
-      }));
-    }
-    const keyFn = granularity === "week" ? weekKey : monthKey;
-    const map = new Map();
-    for (const e of dailyEntries) {
-      if (e.value === null) continue; // jour de règles : exclu de la moyenne
-      const key = keyFn(e.date);
-      const bucket = map.get(key) || { sum: 0, count: 0 };
-      bucket.sum += e.value;
-      bucket.count += 1;
-      map.set(key, bucket);
-    }
-    return [...map.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([key, { sum, count }]) => ({
-        label: granularity === "month" ? monthLabel(key) : key.split("-S")[1] ? `S${key.split("-S")[1]}` : key,
-        value: sum / count,
-      }));
-  }
-
-  // Règle "3 sur 6" : détecte la fin de l'ovulation (3 jours consécutifs
-  // au-dessus de la plus haute des 6 températures précédentes, dont un jour
-  // à +0,2°C au moins). Retourne la date du 1er jour confirmé, ou null.
-  const BASELINE_WINDOW = 6;
-  const RISE_THRESHOLD = 0.2;
-
-  function findOvulationEndDate(dailyEntries) {
-    for (let i = BASELINE_WINDOW; i <= dailyEntries.length - 3; i++) {
-      const baselineWindow = dailyEntries.slice(i - BASELINE_WINDOW, i);
-      const baseline = Math.max(...baselineWindow.map((e) => e.value));
-      const rise = dailyEntries.slice(i, i + 3);
-
-      const allAbove = rise.every((e) => e.value > baseline);
-      const hasStrongRise = rise.some((e) => e.value >= baseline + RISE_THRESHOLD);
-
-      if (allAbove && hasStrongRise) return rise[2].date;
-    }
-    return null;
+  function el(tag, attrs, text) {
+    const node = document.createElementNS(NS, tag);
+    for (const k in attrs) node.setAttribute(k, attrs[k]);
+    if (text !== undefined) node.textContent = text;
+    return node;
   }
 
   function clear(svg) {
     while (svg.firstChild) svg.removeChild(svg.firstChild);
   }
 
-  function el(tag, attrs) {
-    const node = document.createElementNS(NS, tag);
-    for (const k in attrs) node.setAttribute(k, attrs[k]);
-    return node;
+  // Un cycle ou un mois tient dans l'écran ; au-delà, la courbe défile.
+  function minSpacingFor(dayCount) {
+    if (dayCount <= 45) return 9;
+    if (dayCount <= 100) return 12;
+    if (dayCount <= 200) return 8;
+    return 5;
   }
 
-  function render(svg, readings, range) {
-    clear(svg);
-    const daily = groupByDay(readings);
-    const filtered = filterByRange(daily, range);
-    const points = aggregate(filtered, granularityFor(range));
+  // Bornes Y arrondies au dixième, avec un écart minimal pour ne pas
+  // exagérer de petites variations.
+  function yBounds(values) {
+    if (values.length === 0) return { min: DEFAULT_MIN, max: DEFAULT_MAX };
+    let min = Math.floor((Math.min(...values) - 0.05) * 10) / 10;
+    let max = Math.ceil((Math.max(...values) + 0.05) * 10) / 10;
+    if (max - min < MIN_SPAN) {
+      const extra = (MIN_SPAN - (max - min)) / 2;
+      min = Math.floor((min - extra) * 10) / 10;
+      max = Math.ceil((max + extra) * 10) / 10;
+    }
+    return { min, max };
+  }
 
-    if (points.length === 0) return { empty: true };
+  // Étiquettes espacées d'au moins LABEL_MIN_WIDTH pixels, alignées sur le
+  // dernier jour affiché pour que celui-ci soit toujours étiqueté.
+  const LABEL_MIN_WIDTH = 34;
 
-    const ovulationEndDate = findOvulationEndDate(daily.filter((e) => e.value !== null));
+  function dateLabel(date, to, spacing) {
+    if (spacing < 8) return Util.fromKey(date).getDate() === 1 ? Util.monthLabel(date) : null;
+    const stride = Math.ceil(LABEL_MIN_WIDTH / spacing);
+    return Util.diffDays(date, to) % stride === 0 ? Util.shortDate(date) : null;
+  }
 
-    const plotHeight = SVG_HEIGHT - PADDING_TOP - PADDING_BOTTOM;
-    const values = points.map((p) => p.value).filter((v) => v !== null);
-    let min = values.length ? Math.min(...values) : 0;
-    let max = values.length ? Math.max(...values) : 1;
-    if (min === max) { min -= 1; max += 1; }
-    const range_ = max - min;
+  // targets : { yAxis, plot, scroller } ; from/to : bornes incluses ("YYYY-MM-DD").
+  function render(targets, days, cycles, from, to) {
+    const { yAxis, plot, scroller } = targets;
+    clear(yAxis);
+    clear(plot);
 
-    const width = points.length * (BAR_WIDTH + BAR_GAP) + BAR_GAP;
-    svg.setAttribute("viewBox", `0 0 ${width} ${SVG_HEIGHT}`);
-    svg.setAttribute("width", width);
-    svg.setAttribute("height", SVG_HEIGHT);
+    const dayCount = Util.diffDays(from, to) + 1;
+    const byDate = new Map(days.filter((d) => d.date >= from && d.date <= to).map((d) => [d.date, d]));
+    const visibleCycles = cycles.filter((c) => c.ovulation && c.start <= to && (c.end === null || c.end >= from));
 
-    svg.appendChild(el("line", {
-      class: "axis-line",
-      x1: 0, y1: SVG_HEIGHT - PADDING_BOTTOM,
-      x2: width, y2: SVG_HEIGHT - PADDING_BOTTOM,
-    }));
+    const values = [...byDate.values()].filter((d) => d.temperature !== null).map((d) => d.temperature);
+    const baselines = visibleCycles.map((c) => c.ovulation.baseline);
+    const { min, max } = yBounds([...values, ...baselines]);
 
-    points.forEach((p, i) => {
-      const x = BAR_GAP + i * (BAR_WIDTH + BAR_GAP);
+    const available = scroller.clientWidth - PAD_X * 2;
+    const spacing = Math.max(available / dayCount, minSpacingFor(dayCount));
+    const width = Math.max(scroller.clientWidth, dayCount * spacing + PAD_X * 2);
 
-      if (p.isPeriod) {
-        const drop = el("text", {
-          class: "bar-period-icon",
-          x: x + BAR_WIDTH / 2, y: SVG_HEIGHT - PADDING_BOTTOM - 6, "text-anchor": "middle",
-        });
-        drop.textContent = "🩸";
-        svg.appendChild(drop);
-      } else {
-        const h = ((p.value - min) / range_) * (plotHeight - 10) + 6;
-        const y = SVG_HEIGHT - PADDING_BOTTOM - h;
+    const xOf = (date) => PAD_X + (Util.diffDays(from, date) + 0.5) * spacing;
+    const yOf = (v) => PLOT_BOTTOM - ((v - min) / (max - min)) * (PLOT_BOTTOM - PAD_TOP);
 
-        const isOvulationEnd = p.date && p.date === ovulationEndDate;
-        const bar = el("rect", {
-          class: isOvulationEnd ? "bar bar-ovulation" : "bar", x, y, width: BAR_WIDTH, height: h, rx: 4,
-        });
-        bar.dataset.value = p.value.toFixed(2);
-        bar.dataset.label = p.label;
-        if (p.date) bar.dataset.date = p.date;
-        svg.appendChild(bar);
+    for (const svg of [yAxis, plot]) svg.setAttribute("height", HEIGHT);
+    yAxis.setAttribute("width", Y_AXIS_WIDTH);
+    yAxis.setAttribute("viewBox", `0 0 ${Y_AXIS_WIDTH} ${HEIGHT}`);
+    plot.setAttribute("width", width);
+    plot.setAttribute("viewBox", `0 0 ${width} ${HEIGHT}`);
 
-        const valueText = el("text", {
-          class: "bar-value", x: x + BAR_WIDTH / 2, y: y - 6, "text-anchor": "middle",
-        });
-        valueText.textContent = p.value.toFixed(2);
-        svg.appendChild(valueText);
+    // Grille et graduations : tous les 0,1 °C, étiquettes espacées si l'écart est grand.
+    const steps = Math.round((max - min) * 10);
+    const labelEvery = steps > 10 ? 2 : 1;
+    for (let i = 0; i <= steps; i++) {
+      const v = min + i / 10;
+      const y = yOf(v);
+      plot.appendChild(el("line", { class: i === 0 ? "axis-line" : "grid-line", x1: 0, y1: y, x2: width, y2: y }));
+      if (i % labelEvery === 0) {
+        yAxis.appendChild(el("text", { class: "axis-label", x: Y_AXIS_WIDTH - 6, y: y + 3, "text-anchor": "end" },
+          v.toFixed(1).replace(".", ",")));
+      }
+    }
+
+    // Zones touchables (une par jour), étiquettes de dates et bande des règles.
+    for (let i = 0; i < dayCount; i++) {
+      const date = Util.addDays(from, i);
+      const x = xOf(date);
+      const day = byDate.get(date);
+
+      plot.appendChild(el("rect", {
+        class: "day-hit", "data-date": date,
+        x: x - spacing / 2, y: 0, width: spacing, height: HEIGHT,
+      }));
+
+      if (day && day.period) {
+        plot.appendChild(el("rect", {
+          class: "period-band", x: x - spacing / 2 + 1, y: PERIOD_BAND_Y, width: Math.max(spacing - 2, 2), height: 6, rx: 2,
+        }));
       }
 
-      const labelText = el("text", {
-        class: "bar-label", x: x + BAR_WIDTH / 2, y: SVG_HEIGHT - PADDING_BOTTOM + 16, "text-anchor": "middle",
-      });
-      labelText.textContent = p.label;
-      svg.appendChild(labelText);
-    });
+      const label = dateLabel(date, to, spacing);
+      if (label) {
+        plot.appendChild(el("text", {
+          class: date === Util.today() ? "date-label date-label-today" : "date-label",
+          x, y: LABEL_Y, "text-anchor": spacing >= 8 ? "middle" : "start",
+        }, label));
+      }
+    }
 
-    return { empty: false };
+    // Débuts de cycle.
+    for (const c of cycles) {
+      if (c.partial || c.start < from || c.start > to) continue;
+      const x = xOf(c.start) - spacing / 2;
+      plot.appendChild(el("line", { class: "cycle-line", x1: x, y1: PAD_TOP - 14, x2: x, y2: PLOT_BOTTOM }));
+      plot.appendChild(el("text", { class: "cycle-label", x: x + 3, y: PAD_TOP - 6 }, "J1"));
+    }
+
+    // Lignes de base des cycles où l'ovulation est confirmée.
+    for (const c of visibleCycles) {
+      const start = c.start > from ? c.start : from;
+      const end = c.end === null || c.end > to ? to : c.end;
+      const y = yOf(c.ovulation.baseline);
+      plot.appendChild(el("line", {
+        class: "coverline", x1: xOf(start) - spacing / 2, y1: y, x2: xOf(end) + spacing / 2, y2: y,
+      }));
+    }
+
+    // Courbe : trait plein entre jours consécutifs, pointillé au-dessus d'un trou.
+    const points = [...byDate.values()].filter((d) => d.temperature !== null);
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1];
+      const b = points[i];
+      const gap = Util.diffDays(a.date, b.date) > 1;
+      plot.appendChild(el("line", {
+        class: gap ? "curve curve-gap" : "curve",
+        x1: xOf(a.date), y1: yOf(a.temperature), x2: xOf(b.date), y2: yOf(b.temperature),
+      }));
+    }
+
+    const riseDates = new Set(visibleCycles.flatMap((c) => c.ovulation.riseDates));
+    const showValues = spacing >= 34;
+    const radius = spacing >= 12 ? 4.5 : 3;
+    for (const p of points) {
+      const x = xOf(p.date);
+      const y = yOf(p.temperature);
+      plot.appendChild(el("circle", { class: riseDates.has(p.date) ? "point point-rise" : "point", cx: x, cy: y, r: radius }));
+      if (showValues) {
+        plot.appendChild(el("text", { class: "point-value", x, y: y - 9, "text-anchor": "middle" }, Util.fmtTemp(p.temperature)));
+      }
+    }
+
+    // Les jours récents sont à droite : on s'y place d'emblée.
+    scroller.scrollLeft = scroller.scrollWidth;
+
+    return {
+      hasValues: points.length > 0,
+      hasPeriod: [...byDate.values()].some((d) => d.period),
+      ovulations: visibleCycles.map((c) => c.ovulation)
+        .filter((o) => o.confirmDate >= from && o.confirmDate <= to),
+    };
   }
 
   return { render };

@@ -1,14 +1,16 @@
 // Service worker "cache-first" : après la première installation, l'app se
 // recharge uniquement depuis le cache. Incrémenter CACHE_VERSION pour forcer
 // la mise à jour des fichiers lors d'un déploiement.
-const CACHE_VERSION = "cyclamens-v26082001";
+const CACHE_VERSION = "cyclamens-v26122202";
 
 const ASSETS = [
   "./",
   "index.html",
   "manifest.json",
   "css/style.css",
+  "js/util.js",
   "js/db.js",
+  "js/cycle.js",
   "js/timer.js",
   "js/chart.js",
   "js/app.js",
@@ -19,7 +21,10 @@ const ASSETS = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_VERSION).then((cache) => cache.addAll(ASSETS))
+    // cache: "reload" contourne le cache HTTP du navigateur : sans cela, une
+    // nouvelle version du cache pourrait être remplie avec d'anciens fichiers.
+    caches.open(CACHE_VERSION).then((cache) =>
+      cache.addAll(ASSETS.map((url) => new Request(url, { cache: "reload" }))))
   );
   self.skipWaiting();
 });

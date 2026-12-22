@@ -1,4 +1,8 @@
-// Stockage des relevés de température (IndexedDB), conservés 5 ans glissants.
+// Stockage des relevés (IndexedDB), conservés 5 ans glissants.
+// Un enregistrement par jour : { timestamp, date, temperature, period }.
+// temperature vaut null si non relevée ; period indique un jour de règles.
+// Les anciens enregistrements n'ont pas de champ period : une température
+// null y marquait un jour de règles.
 const DB = (() => {
   const DB_NAME = "cyclamens-db";
   const STORE = "readings";
@@ -33,76 +37,113 @@ const DB = (() => {
     return isoDate(Date.now());
   }
 
-  async function pruneOld(db) {
-    const cutoff = Date.now() - RETENTION_MS;
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, "readwrite");
-      const store = tx.objectStore(STORE);
-      const index = store.index("timestamp");
-      const range = IDBKeyRange.upperBound(cutoff);
-      index.openCursor(range).onsuccess = (e) => {
-        const cursor = e.target.result;
-        if (cursor) {
-          store.delete(cursor.primaryKey);
-          cursor.continue();
-        }
-      };
+  function noonTimestamp(date) {
+    return new Date(`${date}T12:00:00`).getTime();
+  }
+
+  function isEmpty(day) {
+    return day.temperature === null && !day.period;
+  }
+
+  function txDone(tx) {
+    return new Promise((resolve, reject) => {
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
     });
   }
 
-  // Remplace le(s) relevé(s) d'un jour donné par une valeur unique (température,
-  // ou null pour marquer un jour de règles). Garantit un seul enregistrement par jour.
-  async function setReadingForDate(date, temperature) {
+  async function pruneOld(db) {
+    const tx = db.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
+    const range = IDBKeyRange.upperBound(Date.now() - RETENTION_MS);
+    store.index("timestamp").openCursor(range).onsuccess = (e) => {
+      const cursor = e.target.result;
+      if (!cursor) return;
+      store.delete(cursor.primaryKey);
+      cursor.continue();
+    };
+    await txDone(tx);
+  }
+
+  // Tous les jours connus, triés par date. Plusieurs enregistrements pour un
+  // même jour (anciennes versions) sont fusionnés : moyenne des températures.
+  async function getDays() {
     const db = await open();
+    const records = await new Promise((resolve, reject) => {
+      const req = db.transaction(STORE, "readonly").objectStore(STORE).getAll();
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+
+    const map = new Map();
+    for (const r of records) {
+      const bucket = map.get(r.date) || { sum: 0, count: 0, period: false };
+      if (r.temperature !== null && r.temperature !== undefined) {
+        bucket.sum += r.temperature;
+        bucket.count += 1;
+      }
+      bucket.period = bucket.period || (r.period ?? r.temperature === null);
+      map.set(r.date, bucket);
+    }
+    return [...map.entries()]
+      .map(([date, { sum, count, period }]) => ({
+        date,
+        temperature: count > 0 ? Math.round((sum / count) * 100) / 100 : null,
+        period,
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  async function getDay(date) {
+    const days = await getDays();
+    return days.find((d) => d.date === date) || { date, temperature: null, period: false };
+  }
+
+  // Remplace l'état d'un jour. Un jour sans température ni règles est supprimé.
+  async function setDay(date, { temperature, period }) {
+    const db = await open();
+    const tx = db.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
     let timestamp = null;
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, "readwrite");
-      const store = tx.objectStore(STORE);
-      store.openCursor().onsuccess = (e) => {
-        const cursor = e.target.result;
-        if (!cursor) return;
+
+    store.openCursor().onsuccess = (e) => {
+      const cursor = e.target.result;
+      if (cursor) {
         if (cursor.value.date === date) {
           if (timestamp === null || cursor.value.timestamp < timestamp) timestamp = cursor.value.timestamp;
           store.delete(cursor.primaryKey);
         }
         cursor.continue();
-      };
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error);
-    });
-    if (timestamp === null) timestamp = new Date(`${date}T12:00:00`).getTime();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, "readwrite");
-      tx.objectStore(STORE).add({ timestamp, date, temperature });
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error);
-    });
+        return;
+      }
+      const day = { temperature: temperature ?? null, period: !!period };
+      if (!isEmpty(day)) {
+        store.add({ timestamp: timestamp ?? noonTimestamp(date), date, ...day });
+      }
+    };
+    await txDone(tx);
     await pruneOld(db);
   }
 
-  function addReading(temperature) {
-    return setReadingForDate(todayKey(), temperature);
-  }
+  // Fusionne des jours importés avec les données existantes : un jour importé
+  // remplace le jour existant de même date.
+  async function importDays(imported) {
+    const current = await getDays();
+    const merged = new Map(current.map((d) => [d.date, d]));
+    for (const d of imported) merged.set(d.date, d);
 
-  function addPeriodDay() {
-    return setReadingForDate(todayKey(), null);
-  }
-
-  function updateReadingForDate(date, temperature) {
-    return setReadingForDate(date, temperature);
-  }
-
-  async function getAll() {
     const db = await open();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, "readonly");
-      const req = tx.objectStore(STORE).index("timestamp").getAll();
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
+    const tx = db.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
+    store.clear();
+    for (const d of merged.values()) {
+      if (isEmpty(d)) continue;
+      store.add({ timestamp: noonTimestamp(d.date), date: d.date, temperature: d.temperature, period: d.period });
+    }
+    await txDone(tx);
+    await pruneOld(db);
   }
 
-  return { addReading, addPeriodDay, updateReadingForDate, getAll };
+  return { todayKey, getDays, getDay, setDay, importDays };
 })();

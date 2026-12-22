@@ -1,24 +1,28 @@
 // Minuteur basé sur un timestamp de référence (précis même si l'onglet est mis en veille).
 const Timer = (() => {
-  const DURATION_S = 3 * 60;
+  const DURATION_MS = 3 * 60 * 1000;
 
-  let endAt = null;      // timestamp de fin visé
-  let remaining = DURATION_S;
+  let endAt = null;          // timestamp de fin visé
+  let remaining = DURATION_MS;
   let intervalId = null;
   let onTick = () => {};
   let onDone = () => {};
 
-  function format(s) {
+  function format(ms) {
+    const s = Math.ceil(ms / 1000);
     const m = Math.floor(s / 60);
     const sec = s % 60;
     return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
   }
 
+  function emit() {
+    onTick(format(remaining), 1 - remaining / DURATION_MS);
+  }
+
   function tick() {
-    const left = Math.max(0, Math.round((endAt - Date.now()) / 1000));
-    remaining = left;
-    onTick(format(left));
-    if (left <= 0) {
+    remaining = Math.max(0, endAt - Date.now());
+    emit();
+    if (remaining <= 0) {
       stop();
       onDone();
     }
@@ -26,8 +30,8 @@ const Timer = (() => {
 
   function start() {
     if (intervalId) return;
-    endAt = Date.now() + remaining * 1000;
-    intervalId = setInterval(tick, 250);
+    endAt = Date.now() + remaining;
+    intervalId = setInterval(tick, 100);
     tick();
   }
 
@@ -35,7 +39,7 @@ const Timer = (() => {
     if (!intervalId) return;
     clearInterval(intervalId);
     intervalId = null;
-    remaining = Math.max(0, Math.round((endAt - Date.now()) / 1000));
+    remaining = Math.max(0, endAt - Date.now());
   }
 
   function stop() {
@@ -45,18 +49,23 @@ const Timer = (() => {
 
   function reset() {
     stop();
-    remaining = DURATION_S;
-    onTick(format(remaining));
+    remaining = DURATION_MS;
+    emit();
   }
 
   function isRunning() {
     return intervalId !== null;
   }
 
+  // Au retour au premier plan, le navigateur a pu suspendre l'intervalle.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && intervalId) tick();
+  });
+
   function init(handlers) {
     onTick = handlers.onTick || onTick;
     onDone = handlers.onDone || onDone;
-    onTick(format(remaining));
+    emit();
   }
 
   return { init, start, pause, reset, isRunning };
